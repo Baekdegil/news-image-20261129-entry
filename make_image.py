@@ -1,206 +1,122 @@
-#!/usr/bin/env python3
-"""Build entry.png for news-image-20261129, v1: the world in one day,
-Sunday 29 November 2026. Deterministic: composites the 13 saved
-illustrated panels in art/ with code-drawn layout, map, timeline,
-stat strip, region pills, ALSO list and DATE CHECK. No network, no
-randomness. Run:
-    python3 make_image.py
-Writes entry.png (1024x1024) next to this file.
+"""Front page for Sunday 29 November 2026.
 
-Structure follows the proven 28 Nov v2 layout (13 large panels with art
-on top, map + ALSO list below, DATE CHECK footer): the lead is Spain's
-snap election, with a stacked seat bar in the lead panel instead of a
-seat grid. The Gulf map pins carry short leader stems so Riyadh, Lusail
-and Hormuz do not collide.
+Composites the thirteen generated scene panels in art/ into one 1024x1024
+newspaper front page: masthead, stat strip, region pills, a UTC timeline,
+the panel grid, a world map with numbered pins, the 27-item ALSO list, a
+DATE CHECK box and a footer. Everything is drawn from the data tables in
+this file; the only inputs are the panel images in art/.
+
+Deterministic: no network, no clock, no randomness. The same inputs
+always produce the same PNG bytes.
 """
-import glob
+
 import os
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ART = os.path.join(HERE, "art")
-W, H = 1024, 1024
+PAGE = 1024
+MARGIN = 8
+CONTENT_W = PAGE - 2 * MARGIN
 
-NAVY = (13, 27, 62)
-NAVY2 = (24, 48, 96)
+# ---- palette ------------------------------------------------------------
+NAVY = (14, 28, 62)
+NAVY_SOFT = (28, 44, 84)
+GOLD = (201, 162, 39)
+GOLD_LIGHT = (232, 196, 84)
 PAPER = (247, 243, 234)
-INK = (18, 18, 18)
-GREY = (90, 88, 80)
+CARD = (255, 255, 255)
+INK = (24, 24, 22)
+GREY = (110, 106, 96)
+FAINT = (201, 194, 178)
 RED = (178, 34, 34)
-GOLD = (197, 146, 44)
-LINE = (180, 172, 150)
-WHITE = (255, 255, 255)
-TEAL = (14, 94, 90)
-BLUE = (31, 76, 160)
-GREEN = (34, 120, 60)
+RED_DARK = (140, 24, 24)
+TAN = (238, 229, 206)
+TAN_DARK = (226, 214, 182)
+MAP_GREEN = (168, 178, 150)
+MAP_LINE = (120, 132, 104)
 
-SERIF_B = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf"
-SERIF_I = "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf"
-SERIF = "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"
-SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-SANS_B = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-
-
-def font(path, size):
-    try:
-        return ImageFont.truetype(path, size)
-    except OSError:
-        return ImageFont.truetype(SANS, size)
+# ---- fonts --------------------------------------------------------------
+FONT_DIRS = (
+    "/usr/share/fonts/truetype/dejavu",
+    "/usr/share/fonts/truetype/liberation",
+    "/usr/share/fonts",
+)
 
 
-def wrap(draw, text, fnt, width):
+def load_font(basename, size):
+    """Find a TTF by name under the usual font directories."""
+    for directory in FONT_DIRS:
+        for root, _dirs, files in os.walk(directory):
+            if basename in files:
+                try:
+                    return ImageFont.truetype(os.path.join(root, basename), size)
+                except OSError:
+                    continue
+    return ImageFont.load_default(size)
+
+
+def serif_bold(size):
+    return load_font("DejaVuSerif-Bold.ttf", size)
+
+
+def sans_bold(size):
+    return load_font("DejaVuSans-Bold.ttf", size)
+
+
+def sans(size):
+    return load_font("DejaVuSans.ttf", size)
+
+
+def sans_italic(size):
+    return load_font("DejaVuSans-Oblique.ttf", size)
+
+
+# ---- text helpers -------------------------------------------------------
+def wrap_text(draw, text, font, max_width, limit=None):
+    """Greedy word wrap. Returns at most `limit` lines, last one ellipsised."""
     words = text.split()
-    lines, cur = [], ""
-    for w in words:
-        trial = (cur + " " + w).strip()
-        if draw.textlength(trial, font=fnt) <= width:
-            cur = trial
+    lines = []
+    current = ""
+    for word in words:
+        trial = word if not current else current + " " + word
+        if draw.textlength(trial, font=font) <= max_width:
+            current = trial
         else:
-            if cur:
-                lines.append(cur)
-            cur = w
-    if cur:
-        lines.append(cur)
+            if current:
+                lines.append(current)
+            if draw.textlength(word, font=font) <= max_width:
+                current = word
+            else:
+                # One very long word: hard-split it.
+                current = ""
+                while word:
+                    cut = len(word)
+                    while cut > 1 and draw.textlength(word[:cut], font=font) > max_width:
+                        cut -= 1
+                    lines.append(word[:cut])
+                    word = word[cut:]
+    if current:
+        lines.append(current)
+    if limit is not None and len(lines) > limit:
+        lines = lines[:limit]
+        last = lines[-1]
+        while last and draw.textlength(last + " …", font=font) > max_width:
+            last = last.rsplit(" ", 1)[0] if " " in last else last[:-1]
+        lines[-1] = (last + " …") if last else "…"
     return lines
 
 
-ART_MAP = {
-    1: "media-generation-panel-01-*.webp",   # Spain election
-    2: "media-generation-panel-02-*.webp",   # COP31
-    3: "media-generation-panel-03-*.webp",   # Ukraine drones
-    4: "media-generation-panel-04-*.webp",   # Pakistan troops
-    5: "media-generation-panel-05-*.webp",   # Houthi missiles
-    6: "media-generation-panel-06-*.webp",   # Hormuz sea drone
-    7: "media-generation-panel-07-*.webp",   # Rial
-    8: "media-generation-panel-08-*.webp",   # Ebola
-    9: "media-generation-panel-09-*.webp",   # Netanyahu-Eisenkot
-    10: "media-generation-panel-10-*.webp",  # Albania protests
-    11: "media-generation-panel-11-*.webp",  # Qatar GP
-    12: "media-generation-panel-12-*.webp",  # Balochistan miners
-    13: "media-generation-panel-13-*.webp",  # Cygnus launch
-}
+def fit_text(draw, text, font, max_width):
+    """Shorten text with an ellipsis until it fits on one line."""
+    if draw.textlength(text, font=font) <= max_width:
+        return text
+    while text and draw.textlength(text + " …", font=font) > max_width:
+        text = text.rsplit(" ", 1)[0] if " " in text else text[:-1]
+    return text + " …" if text else "…"
 
 
-def art_for(num):
-    """Saved scene art for panel num (1..13), cropped to fill (w, h)."""
-    pat = os.path.join(ART, ART_MAP[num])
-    files = sorted(glob.glob(pat))
-    if not files:
-        raise FileNotFoundError(pat)
-    return Image.open(files[0]).convert("RGB")
-
-
-def crop_fill(im, w, h):
-    """Centre-crop im to fill w x h exactly."""
-    iw, ih = im.size
-    scale = max(w / iw, h / ih)
-    nw, nh = int(iw * scale + 0.5), int(ih * scale + 0.5)
-    im = im.resize((nw, nh), Image.LANCZOS)
-    x = (nw - w) // 2
-    y = (nh - h) // 2
-    return im.crop((x, y, x + w, y + h))
-
-
-# ---------------------------------------------------------------- stories
-# (num, region, beat, source, label, badge, headline, summary, why, time)
-TOP = [
-    (1, "S EUROPE", "ELECTIONS", "AP / XINHUA", "CONFIRMED",
-     "PP 132 \u00b7 VOX 52",
-     "SPAIN VOTES RIGHT: PP WINS, PP+VOX TAKE MAJORITY",
-     "S\u00e1nchez concedes after 8 years; Feij\u00f3o to lead a government "
-     "with Vox \u2014 the first far-right party in power since Franco.",
-     "WHY IT MATTERS  Turnout 79.5%, the highest since 1982.",
-     "19:00 UTC \u00b7 polls close"),
-    (2, "T\u00dcRKIYE", "CLIMATE", "GUARDIAN", "CONFIRMED",
-     "NO DEAL",
-     "COP31 COLLAPSES: NO DEAL, NO FOSSIL-FUEL WORD",
-     "Summit ends two days late with no cover decision \u2014 the first "
-     "failure since Copenhagen 2009. ~130 nations led by the EU reject it.",
-     "WHY IT MATTERS  Fossil-fuel language stripped out by producers.",
-     "Antalya \u00b7 closing plenary"),
-    (3, "E EUROPE", "WAR", "UKR AIR FORCE", "CONFIRMED",
-     "140 DRONES",
-     "140 RUSSIAN DRONES HIT UKRAINE OVERNIGHT",
-     "Defences down 101; Kyiv, Zaporizhzhia, Odesa and Kharkiv hit. A "
-     "woman killed in Zaporizhzhia, one in Odesa, 11 hurt in Kharkiv.",
-     "WHY IT MATTERS  November among the war's deadliest months.",
-     "Overnight \u00b7 air force tally"),
-]
-
-GRID = [
-    (4, "M EAST", "DEFENCE", "AP", "CONFIRMED", "MECCA PACT",
-     "PAKISTAN SENDS TROOPS TO SAUDI ARABIA",
-     "First deployment under the Mecca defence pact, to shield the "
-     "kingdom from Houthi attacks. No numbers disclosed."),
-    (5, "M EAST", "DIPLOMACY", "FANA / AP", "CLAIM", "3 DOWNED",
-     "HOUTHIS OFFER CEASEFIRE AS SAUDIS DOWN 3 MISSILES",
-     "Coalition intercepts three missiles aimed at Riyadh and the east; "
-     "al-Mashat offers a halt via Oman."),
-    (6, "M EAST", "WAR", "CENTCOM", "CLAIM", "SEA DRONE",
-     "US DESTROYS IRANIAN SEA DRONE IN HORMUZ",
-     "US aircraft hits an unmanned vessel before it can lay mines, "
-     "CENTCOM says. Iran has not responded."),
-    (7, "M EAST", "ECONOMY", "REUTERS", "CONFIRMED", "3,000,000/$",
-     "RIAL CROSSES 3 MILLION TO THE DOLLAR",
-     "Record low on the free market; October inflation 88.7%. The "
-     "official rate stays near 1.96m."),
-    (8, "AFRICA", "HEALTH", "XINHUA", "CONFIRMED", "6,025 DEAD",
-     "EBOLA TOLL PASSES 6,000 IN DR CONGO",
-     "12,254 cases across eight provinces, 49.2% fatal \u2014 the "
-     "country's worst outbreak on record."),
-    (9, "M EAST", "POLITICS", "AP", "CONFIRMED", "NO DEAL",
-     "NETANYAHU\u2013EISENKOT UNITY TALKS FAIL",
-     "Two hours in Tel Aviv end with no agreement on a rotation "
-     "government; no further meetings planned."),
-    (10, "S EUROPE", "PROTESTS", "REUTERS", "CONFIRMED", "DAY 2",
-     "TIRANA PROTESTS TURN VIOLENT AGAIN",
-     "Students demand Rama resign; tear gas, water cannon, rubber "
-     "bullets. 12 more hurt after 60+ Saturday."),
-    (11, "M EAST", "MOTORSPORT", "F1", "CONFIRMED", "31.5s",
-     "ANTONELLI WINS QATAR GRAND PRIX",
-     "Mercedes rookie beats Russell by 31.5s; Verstappen 4th, enough "
-     "for 2nd in the title race."),
-    (12, "S ASIA", "CONFLICT", "REUTERS", "CONFIRMED", "11 DEAD",
-     "GUNMEN KILL 11 COAL MINERS",
-     "Ambush in Kohlu: trucks stopped, miners taken to the mountains "
-     "and shot. Seven were Afghan nationals."),
-    (13, "N AMERICA", "SPACE", "NASA", "CONFIRMED", "15:47 UTC",
-     "CYGNUS XL BLASTS OFF FOR THE ISS",
-     "Falcon 9 carries the S.S. Jim Lovell with 11,000 lb of science "
-     "and supplies; capture due 1 Dec."),
-]
-
-ALSO = [
-    (14, "Italy beat Spain 2\u20131 to win a 4th straight Davis Cup (Reuters)"),
-    (15, "Arsenal 2\u20132 Man City; Liverpool held 1\u20131 in the derby (AFP)"),
-    (16, "England beat Australia by 7 runs, clinch T20 series (ESPNcricinfo)"),
-    (17, "Algeria announces local results; FLN leads, ~35% turnout (APS)"),
-    (18, "Bangladesh: 2 killed as Awami\u2013BNP clashes open lockdown (Dhaka Tribune)"),
-    (19, "Okinawa M5.0 quake, 38 km deep; no tsunami, no damage (USGS)"),
-    (20, "LA aftershocks pass 100 after Saturday's M5.0; M3.6 felt (AP)"),
-    (21, "Thanksgiving travel: 5,800+ US flights delayed (FlightAware)"),
-    (22, "Hunger Games tops Thanksgiving box office, $83.5m (Exhibitor Rel.)"),
-    (23, "WLFI slides to a record low near $0.015, down ~50% (Finnhub)"),
-    (24, "Ecuador votes in local elections amid El Ni\u00f1o floods (Rio Times)"),
-    (25, "El Ni\u00f1o floods batter Peru and coastal Ecuador (Guardian)"),
-    (26, "Jordan court upholds death sentences, Karak attack (Reuters)"),
-    (27, "Iran army chief: Hormuz stays closed till conditions met \u2014 CLAIM (ISNA)"),
-    (28, "SpaceX denies Iran used Starlink vs US forces \u2014 CLAIM (Reuters)"),
-    (29, "SEBIT rocket succeeds on its 2nd test flight from Brazil (Innospace)"),
-    (30, "Como thrash Juventus 3\u20130; Leverkusen end Dortmund run (LiveScore)"),
-    (31, "NFL: Patriots rout Chargers 35\u201310; Texans win in OT (SI)"),
-    (32, "Queensland crash kills four teenagers at a substation (Qld Police)"),
-    (33, "Guatemala's Cabal party names its 2027 ticket (Rio Times)"),
-    (34, "Brazil court to vote 4 Dec on shortening coup sentences (Rio Times)"),
-    (35, "Ukraine offers a Black Sea ceasefire for grain exports (Reuters)"),
-    (36, "Iran leaves Doha talks as draft US deal circulates (Reuters)"),
-    (37, "Israel authorises Gaza stabilisation force pilot deployment (press)"),
-    (38, "Myanmar weekend air strikes kill at least 50 \u2014 tolls unverified (Reuters)"),
-    (39, "Gaza: 2 killed in Israeli attacks on Sunday despite ceasefire (AA)"),
-    (40, "Trump and Israel's Sa'ar welcome Spain's rightward turn (AP)"),
-]
-
+# ---- data ---------------------------------------------------------------
 STATS = [
     ("184", "PP+Vox seats of 350"),
     ("79.5%", "Spain turnout, since 1982"),
@@ -210,13 +126,19 @@ STATS = [
     ("5,800+", "US flights delayed Sun"),
 ]
 
-PILLS = [
-    ("N AMER", 7, NAVY), ("LAT AM", 5, (120, 60, 20)),
-    ("W EUR", 1, (90, 60, 120)), ("S EUR", 5, TEAL),
-    ("E EUR", 2, (90, 40, 40)), ("M EAST", 11, (150, 110, 20)),
-    ("AFRICA", 2, (60, 110, 60)), ("S ASIA", 2, (170, 60, 90)),
-    ("E ASIA", 1, (30, 90, 140)), ("SE ASIA", 1, (90, 110, 40)),
-    ("OCEANIA", 2, (40, 120, 130)), ("T\u00dcRKIYE", 1, (80, 80, 90)),
+REGIONS = [
+    ("N AMER 7", (31, 58, 110)),
+    ("LAT AM 5", (110, 62, 140)),
+    ("W EUR 1", (28, 128, 110)),
+    ("S EUR 5", (140, 34, 34)),
+    ("E EUR 2", (110, 110, 40)),
+    ("M EAST 11", (32, 96, 64)),
+    ("AFRICA 2", (196, 110, 40)),
+    ("S ASIA 2", (140, 96, 48)),
+    ("E ASIA 1", (40, 130, 140)),
+    ("SE ASIA 1", (90, 110, 140)),
+    ("OCEANIA 2", (70, 84, 96)),
+    ("TÜRKIYE 1", (130, 44, 60)),
 ]
 
 TIMELINE = [
@@ -225,351 +147,602 @@ TIMELINE = [
     ("13:30", "Kohlu miners"),
     ("15:47", "Cygnus lifts off"),
     ("19:00", "Spain polls close"),
-    ("22:30", "S\u00e1nchez concedes"),
+    ("22:30", "Sánchez concedes"),
 ]
 
-# (num, lon, lat, dx_px, dy_px): dx/dy shift the drawn pin off its true
-# spot with a leader stem, used only where pins would collide (the Gulf
-# cluster and Tel Aviv / Sanaa).
+# Each panel: region, field, source, status, top chip, bottom chip,
+# headline, body, why-it-matters line, optional grey note, optional seats.
+PANELS = [
+    {
+        "region": "S EUROPE", "field": "ELECTIONS", "source": "AP / XINHUA",
+        "status": "CONFIRMED", "chip": "PP 132 · VOX 52", "chip_below": None,
+        "headline": "SPAIN VOTES RIGHT: PP WINS, PP+VOX TAKE MAJORITY",
+        "body": "Sánchez concedes after 8 years as PM; Feijóo to lead a "
+                "government with Vox — the first far-right party in power "
+                "since Franco.",
+        "why": "Turnout 79.5%, the highest since 1982.",
+        "note": None,
+        "seats": [("PP", 132, (178, 34, 34)), ("PSOE", 116, (36, 113, 163)),
+                  ("VOX", 52, (30, 132, 73)), ("OTH", 50, (127, 140, 141))],
+    },
+    {
+        "region": "TÜRKIYE", "field": "CLIMATE", "source": "GUARDIAN",
+        "status": "CONFIRMED", "chip": "NO DEAL", "chip_below": None,
+        "headline": "COP31 COLLAPSES: NO DEAL, NO FOSSIL-FUEL WORD",
+        "body": "Summit ends two days late with no cover decision — the "
+                "first COP to fail to adopt a final pact since "
+                "Copenhagen 2009.",
+        "why": "Fossil-fuel language stripped out by producers.",
+        "note": "Antalya · closing plenary",
+        "seats": None,
+    },
+    {
+        "region": "E EUROPE", "field": "WAR", "source": "UKR AIR FORCE",
+        "status": "CONFIRMED", "chip": "140 DRONES", "chip_below": None,
+        "headline": "140 RUSSIAN DRONES HIT UKRAINE OVERNIGHT",
+        "body": "Defences down 101; Kyiv, Zaporizhzhia, Odesa and Kharkiv "
+                "hit. A woman killed in Zaporizhzhia, one in Odesa, "
+                "11 hurt in Kharkiv.",
+        "why": "November among the war's deadliest months.",
+        "note": "Overnight · air force tally",
+        "seats": None,
+    },
+    {
+        "region": "M EAST", "field": "DEFENCE", "source": "AP",
+        "status": "CONFIRMED", "chip": None, "chip_below": "MECCA PACT",
+        "headline": "PAKISTAN SENDS TROOPS TO SAUDI ARABIA",
+        "body": "First deployment under the Mecca defence pact, to shield "
+                "the kingdom from Houthi attacks.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "M EAST", "field": "DIPLOMACY", "source": "FANA / AP",
+        "status": "CLAIM", "chip": None, "chip_below": "3 DOWNED",
+        "headline": "HOUTHIS OFFER CEASEFIRE AS SAUDIS DOWN 3 MISSILES",
+        "body": "Coalition downs three Houthi missiles aimed at Riyadh "
+                "and the east; al-Mashat offers a halt.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "M EAST", "field": "WAR", "source": "CENTCOM",
+        "status": "CLAIM", "chip": None, "chip_below": "SEA DRONE",
+        "headline": "US DESTROYS IRANIAN SEA DRONE IN HORMUZ",
+        "body": "US aircraft hits an unmanned surface vessel before it "
+                "can lay mines, CENTCOM says. Iran silent.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "M EAST", "field": "ECONOMY", "source": "REUTERS",
+        "status": "CONFIRMED", "chip": None, "chip_below": "3,000,000/$",
+        "headline": "RIAL CROSSES 3 MILLION TO THE DOLLAR",
+        "body": "Record low on the free market. October inflation 88.7% "
+                "y/y; the official rate stays near 1.96m.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "AFRICA", "field": "HEALTH", "source": "XINHUA",
+        "status": "CONFIRMED", "chip": None, "chip_below": "6,025 DEAD",
+        "headline": "EBOLA TOLL PASSES 6,000 IN DR CONGO",
+        "body": "12,254 cases across eight provinces, 49.2% case "
+                "fatality — the country's worst outbreak on record.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "M EAST", "field": "POLITICS", "source": "AP",
+        "status": "CONFIRMED", "chip": None, "chip_below": "NO DEAL",
+        "headline": "NETANYAHU–EISENKOT UNITY TALKS FAIL",
+        "body": "Two hours in Tel Aviv end with no agreement, no further "
+                "meetings planned. Eisenkot has until 6 Dec.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "S EUROPE", "field": "PROTESTS", "source": "REUTERS",
+        "status": "CONFIRMED", "chip": None, "chip_below": "DAY 2",
+        "headline": "TIRANA PROTESTS TURN VIOLENT AGAIN",
+        "body": "Students demand Rama resign; tear gas and water cannon "
+                "meet stones and firecrackers.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "M EAST", "field": "MOTORSPORT", "source": "F1",
+        "status": "CONFIRMED", "chip": None, "chip_below": "31.5s",
+        "headline": "ANTONELLI WINS QATAR GRAND PRIX",
+        "body": "Mercedes rookie beats Russell by 31.5s; Piastri 3rd, "
+                "Verstappen 4th — enough for 2nd overall.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "S ASIA", "field": "CONFLICT", "source": "REUTERS",
+        "status": "CONFIRMED", "chip": None, "chip_below": "11 DEAD",
+        "headline": "GUNMEN KILL 11 COAL MINERS IN BALOCHISTAN",
+        "body": "Ambush in Kohlu; miners taken to nearby mountains and "
+                "killed. Seven of the dead were Afghan nationals.",
+        "why": None, "note": None, "seats": None,
+    },
+    {
+        "region": "N AMERICA", "field": "SPACE", "source": "NASA",
+        "status": "CONFIRMED", "chip": None, "chip_below": "15:47 UTC",
+        "headline": "CYGNUS XL BLASTS OFF FOR THE ISS",
+        "body": "Falcon 9 carries the S.S. Jim Lovell with 11,000 lb of "
+                "science and supplies; capture planned 1 Dec.",
+        "why": None, "note": None, "seats": None,
+    },
+]
+
+ALSO = [
+    "Italy beat Spain 2–1 to win a fourth straight Davis Cup (Reuters)",
+    "Arsenal 2–2 Man City; Liverpool held 1–1 in the derby (AFP)",
+    "England beat Australia by 7 runs, clinch T20 series (ESPNcricinfo)",
+    "Algeria announces local-election results; FLN leads, turnout ~35% (APS)",
+    "Bangladesh: 2 killed as clashes open a 48-hour lockdown (Dhaka Tribune)",
+    "Okinawa M5.0 quake, 38 km deep; no tsunami, no damage (USGS)",
+    "LA aftershocks pass 100 after Saturday's M5.0; M3.6 felt Sunday (AP)",
+    "Thanksgiving travel: 5,800+ US flights delayed, 639 cancelled (FlightAware)",
+    "Hunger Games prequel tops box office, $83.5m in 5 days (Exhibitor Rel.)",
+    "WLFI slides to a record low near $0.015, down ~50% in a day (Finnhub)",
+    "Ecuador votes in local elections amid El Niño floods (Rio Times)",
+    "El Niño floods batter Peru and Ecuador; 34 dead in Ecuador since Aug (Guardian)",
+    "Jordan court upholds death sentences over Karak church attack (Reuters)",
+    "Iran army chief: Hormuz stays closed until Tehran's conditions met (ISNA) · CLAIM",
+    "SpaceX denies Iran used Starlink vs US forces (Reuters) · CLAIM",
+    "South Korea's Innospace SEBIT rocket succeeds on 2nd test flight (Innospace)",
+    "Como thrash Juventus 3–0; Leverkusen end Dortmund's run (LiveScore)",
+    "NFL: Patriots rout Chargers 35–10; Texans beat Ravens in OT (SI)",
+    "Queensland crash kills four teenagers at a substation (Qld Police)",
+    "Guatemala's Cabal party names its 2027 presidential ticket (Rio Times)",
+    "Brazil's top court to vote 4 Dec on shortening coup sentences (Rio Times)",
+    "Ukraine offers Black Sea ceasefire to protect grain exports (Reuters)",
+    "Iran leaves Doha talks as draft US deal circulates (Reuters)",
+    "Israel authorises pilot Gaza stabilisation force to disarm Hamas (press reports)",
+    "Myanmar weekend air strikes kill at least 50; tolls unverified (Reuters)",
+    "Gaza: two Palestinians killed in Israeli attacks on Sunday (Anadolu)",
+    "Trump and Israel's Sa'ar welcome Spain's rightward turn (AP)",
+]
+
+DATE_CHECK_ITEMS = [
+    "Taiwan elections — Sat 28 Nov", "Victoria election — Sat 28 Nov",
+    "LA M5.0 quake — Sat 28 Nov", "Kamchatka quake — Sat 28 Nov",
+    "Black Friday sales — Fri 27 Nov", "Macy's parade do-over — Sat 28 Nov",
+    "Libertadores final — Sat 28 Nov", "MSF Gaza deaths — Fri 27 Nov",
+    "Niger Sanam attack — Thu 26 Nov", "Duterte trial opens Mon 30 Nov",
+]
+
+# Simplified continent outlines as (lon, lat) points, equirectangular.
+CONTINENTS = [
+    # North America
+    [(-168, 66), (-155, 71), (-140, 70), (-130, 71), (-125, 72), (-115, 73),
+     (-105, 73), (-95, 80), (-85, 80), (-82, 74), (-78, 69), (-76, 62),
+     (-70, 60), (-65, 60), (-60, 58), (-55, 52), (-60, 47), (-65, 44),
+     (-70, 42), (-74, 39), (-76, 35), (-80, 32), (-81, 26), (-84, 30),
+     (-89, 29), (-94, 29), (-97, 26), (-97, 20), (-94, 17), (-90, 15),
+     (-87, 13), (-83, 9), (-80, 8), (-83, 12), (-88, 14), (-92, 15),
+     (-97, 16), (-102, 18), (-106, 22), (-110, 24), (-114, 28), (-117, 32),
+     (-122, 37), (-124, 42), (-124, 48), (-128, 52), (-132, 56), (-140, 60),
+     (-150, 61), (-158, 58), (-163, 60), (-168, 66)],
+    # Greenland
+    [(-58, 64), (-52, 60), (-45, 60), (-40, 64), (-32, 68), (-25, 70),
+     (-22, 74), (-25, 78), (-35, 80), (-50, 80), (-58, 76), (-60, 70),
+     (-58, 64)],
+    # South America
+    [(-79, 9), (-77, 4), (-80, -3), (-81, -6), (-79, -9), (-76, -13),
+     (-71, -18), (-70, -23), (-70, -28), (-72, -33), (-73, -38), (-73, -44),
+     (-74, -49), (-72, -53), (-68, -55), (-66, -52), (-68, -48), (-65, -44),
+     (-63, -41), (-59, -37), (-55, -35), (-51, -31), (-48, -27), (-43, -23),
+     (-40, -21), (-37, -13), (-35, -8), (-35, -6), (-38, -4), (-42, -2),
+     (-46, 0), (-50, 0), (-53, 4), (-56, 6), (-59, 8), (-62, 10),
+     (-66, 11), (-70, 12), (-73, 11), (-76, 9), (-79, 9)],
+    # Africa
+    [(-17, 15), (-17, 21), (-15, 27), (-11, 30), (-6, 35), (-1, 35),
+     (3, 37), (9, 37), (11, 34), (15, 32), (19, 32), (23, 33), (27, 31),
+     (30, 31), (32, 31), (34, 28), (35, 24), (36, 21), (37, 18), (38, 16),
+     (40, 15), (43, 12), (46, 11), (51, 11), (51, 7), (48, 3), (44, -1),
+     (41, -4), (40, -9), (39, -13), (37, -17), (35, -20), (34, -24),
+     (32, -27), (29, -31), (26, -34), (21, -35), (18, -33), (16, -29),
+     (14, -24), (13, -18), (12, -13), (12, -8), (9, -3), (9, 1), (8, 4),
+     (5, 5), (1, 6), (-3, 5), (-7, 4), (-11, 7), (-14, 9), (-17, 12),
+     (-17, 15)],
+    # Madagascar
+    [(44, -16), (47, -15), (50, -16), (49, -20), (47, -24), (45, -25),
+     (43, -22), (43, -18), (44, -16)],
+    # Eurasia
+    [(-10, 36), (-9, 43), (-3, 48), (2, 50), (6, 54), (9, 58), (14, 57),
+     (19, 56), (22, 58), (26, 60), (30, 63), (35, 67), (42, 68), (50, 69),
+     (60, 69), (70, 72), (80, 73), (90, 75), (100, 76), (110, 75),
+     (120, 73), (130, 72), (140, 72), (150, 71), (160, 70), (170, 67),
+     (178, 65), (170, 61), (162, 58), (156, 52), (150, 58), (142, 55),
+     (140, 48), (135, 43), (130, 40), (126, 38), (122, 36), (120, 31),
+     (115, 26), (110, 21), (107, 17), (104, 9), (100, 8), (97, 12),
+     (94, 17), (91, 22), (87, 22), (83, 18), (80, 13), (77, 8), (74, 13),
+     (71, 20), (67, 24), (62, 25), (57, 26), (52, 28), (48, 30), (43, 30),
+     (38, 32), (36, 36), (31, 36), (27, 37), (23, 37), (19, 40), (15, 42),
+     (11, 44), (7, 44), (3, 43), (-1, 44), (-5, 44), (-9, 43), (-10, 38),
+     (-10, 36)],
+    # Britain
+    [(-5, 50), (-3, 53), (-5, 56), (-3, 58), (-1, 57), (0, 53), (-1, 51),
+     (-3, 50), (-5, 50)],
+    # Japan
+    [(130, 31), (132, 33), (134, 34), (136, 35), (138, 35), (140, 37),
+     (141, 39), (141, 41), (140, 44), (142, 44), (143, 42), (141, 39),
+     (139, 37), (137, 35), (134, 33), (131, 32), (130, 31)],
+    # Australia
+    [(114, -22), (114, -30), (115, -33), (118, -35), (124, -33), (129, -32),
+     (132, -32), (135, -35), (138, -35), (140, -38), (145, -38), (150, -37),
+     (153, -32), (153, -27), (150, -23), (146, -19), (142, -15), (142, -11),
+     (140, -17), (136, -15), (135, -12), (132, -11), (130, -13), (126, -14),
+     (122, -17), (118, -20), (114, -22)],
+    # New Guinea
+    [(131, -1), (136, -2), (141, -3), (146, -6), (150, -8), (147, -9),
+     (143, -8), (139, -8), (135, -6), (132, -4), (131, -1)],
+    # Sumatra
+    [(95, 5), (98, 3), (101, 0), (104, -3), (106, -6), (104, -5), (101, -1),
+     (98, 2), (95, 5)],
+    # Borneo
+    [(109, 1), (112, 2), (116, 4), (118, 0), (117, -3), (113, -4),
+     (110, -2), (109, 1)],
+]
+
+# Pins: (panel number, lon, lat, extra pixel offset x, y) — offsets keep
+# the crowded Gulf cluster readable.
 PINS = [
-    (1, -4, 40, 0, 0), (2, 31, 37, 0, 0), (3, 31, 50, 0, 0),
-    (4, 47, 25, 0, 0), (5, 44, 15, -8, -6), (6, 56, 26, 18, -8),
-    (7, 51, 36, 0, 0), (8, 25, -2, 0, 0), (9, 35, 32, 6, 14),
-    (10, 20, 41, 0, 0), (11, 51, 25, 0, -12), (12, 69, 29, 0, 0),
+    (1, -4, 40, 0, 0),
+    (2, 31, 37, 0, -3),
+    (3, 31, 50, 0, -3),
+    (4, 47, 25, 0, -3),
+    (5, 44, 15, 0, 3),
+    (6, 57, 27, 7, -4),
+    (7, 51, 36, 0, -4),
+    (8, 24, -3, 0, 0),
+    (9, 35, 32, 0, 5),
+    (10, 20, 41, -3, -2),
+    (11, 51, 25, 6, 4),
+    (12, 69, 30, 8, 2),
     (13, -81, 28, 0, 0),
 ]
 
-# Rough continent outlines in (lon, lat), equirectangular, schematic.
-CONTINENTS = [
-    # North America
-    [(-168, 66), (-140, 70), (-125, 71), (-110, 68), (-95, 69), (-85, 66),
-     (-80, 73), (-65, 62), (-55, 52), (-60, 47), (-70, 42), (-75, 35),
-     (-80, 26), (-85, 30), (-90, 21), (-97, 26), (-105, 20), (-110, 23),
-     (-117, 32), (-125, 40), (-125, 49), (-135, 58), (-155, 58),
-     (-165, 60), (-168, 66)],
-    # South America
-    [(-80, 9), (-72, 11), (-62, 9), (-52, 5), (-50, 0), (-44, -3),
-     (-35, -8), (-40, -20), (-48, -28), (-58, -35), (-65, -41),
-     (-70, -52), (-74, -54), (-73, -44), (-72, -32), (-77, -20),
-     (-80, -8), (-81, 0), (-80, 9)],
-    # Europe
-    [(-10, 36), (-9, 43), (-2, 48), (0, 51), (3, 53), (8, 57),
-     (10, 59), (18, 56), (21, 55), (24, 58), (28, 60), (30, 62),
-     (32, 70), (40, 68), (45, 66), (50, 60), (48, 55), (40, 48),
-     (35, 46), (30, 45), (28, 41), (23, 36), (19, 40), (12, 44),
-     (8, 44), (3, 42), (0, 39), (-2, 37), (-10, 36)],
-    # Africa
-    [(-17, 15), (-16, 21), (-10, 30), (0, 35), (10, 37), (20, 32),
-     (30, 31), (35, 28), (38, 22), (42, 15), (51, 12), (51, 2),
-     (48, -5), (40, -12), (36, -20), (33, -26), (28, -33), (20, -35),
-     (17, -29), (14, -22), (12, -15), (10, -4), (9, 4), (0, 6),
-     (-8, 5), (-13, 8), (-17, 15)],
-    # Asia
-    [(50, 60), (55, 65), (65, 69), (75, 72), (90, 75), (110, 74),
-     (130, 72), (150, 70), (170, 66), (178, 65), (170, 60), (162, 56),
-     (156, 51), (142, 46), (135, 43), (130, 38), (127, 35), (122, 30),
-     (120, 22), (110, 20), (105, 10), (100, 8), (97, 15), (92, 21),
-     (88, 22), (80, 15), (77, 8), (73, 20), (67, 25), (60, 25),
-     (55, 27), (50, 29), (48, 30), (50, 37), (50, 44), (45, 50),
-     (40, 52), (35, 55), (30, 60), (35, 64), (45, 68), (50, 60)],
-    # Australia
-    [(114, -22), (114, -32), (118, -35), (124, -33), (130, -32),
-     (135, -35), (140, -38), (146, -39), (150, -37), (153, -27),
-     (153, -20), (146, -19), (142, -11), (137, -12), (132, -12),
-     (126, -14), (120, -20), (114, -22)],
-]
+FOOTER_TEXT = (
+    "SUNDAY 29 NOVEMBER 2026  ·  All 40 stories happened or were first "
+    "reported on 29 Nov 2026  ·  Sources: Reuters, AP, AFP, BBC, "
+    "Al Jazeera, Guardian, Xinhua, El País, NASA, USGS, APS, F1"
+)
 
 
-def lonlat_to_xy(lon, lat, x0, y0, w, h):
-    x = x0 + (lon + 170.0) / 360.0 * w
-    y = y0 + (80.0 - lat) / 140.0 * h
-    return x, y
+# ---- image helpers ------------------------------------------------------
+def cover_crop(image, target_w, target_h, focus_y=0.5):
+    """Centre-crop (vertically biased by focus_y) then resize to target."""
+    src_w, src_h = image.size
+    target_ratio = target_w / target_h
+    src_ratio = src_w / src_h
+    if src_ratio > target_ratio:
+        new_w = int(src_h * target_ratio)
+        left = (src_w - new_w) // 2
+        box = (left, 0, left + new_w, src_h)
+    else:
+        new_h = int(src_w / target_ratio)
+        top = int((src_h - new_h) * focus_y)
+        top = max(0, min(src_h - new_h, top))
+        box = (0, top, src_w, top + new_h)
+    return image.crop(box).resize((target_w, target_h), Image.LANCZOS)
 
 
-def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
+def panel_art(art_dir, number):
+    """Load one panel's generated scene, matched by its file prefix."""
+    prefix = "media-generation-panel-%02d-" % number
+    matches = sorted(p for p in Path(art_dir).glob(prefix + "*.webp"))
+    if not matches:
+        raise FileNotFoundError("no art for panel %d in %s" % (number, art_dir))
+    return Image.open(matches[0]).convert("RGB")
 
-    f_mast = font(SERIF_B, 44)
-    f_date = font(SANS_B, 21)
-    f_sub = font(SANS_B, 13)
-    f_subhead = font(SERIF_I, 14)
-    f_stat_n = font(SANS_B, 18)
-    f_stat_l = font(SANS, 8)
-    f_pill = font(SANS_B, 10)
-    f_sec = font(SANS_B, 12)
-    f_tl = font(SANS, 11)
-    f_tlb = font(SANS_B, 11)
-    f_top_h = font(SANS_B, 15)
-    f_top_s = font(SANS, 10)
-    f_why = font(SANS_B, 9)
-    f_time = font(SANS, 9)
-    f_tag = font(SANS_B, 8)
-    f_head = font(SANS_B, 12)
-    f_sum = font(SANS, 9)
-    f_also = font(SANS, 9)
-    f_also_b = font(SANS_B, 9)
-    f_check = font(SANS, 10)
-    f_foot = font(SANS, 10)
-    f_pin = font(SANS_B, 9)
-    f_badge = font(SANS_B, 8)
 
-    # ---- header band ----
-    d.rectangle([0, 0, W, 84], fill=NAVY)
-    d.rectangle([0, 84, W, 88], fill=GOLD)
-    d.text((16, 8), "THE WORLD IN ONE DAY", font=f_mast, fill=WHITE)
-    d.text((16, 58), "SUNDAY 29 NOVEMBER 2026",
-           font=f_date, fill=(255, 214, 90))
-    right = "40 STORIES  \u00b7  12 REGIONS  \u00b7  22 FIELDS"
-    d.text((W - 16 - d.textlength(right, font=f_sub), 16),
-           right, font=f_sub, fill=WHITE)
-    right2 = "EVERY ONE FROM THIS SUNDAY"
-    d.text((W - 16 - d.textlength(right2, font=f_sub), 36),
-           right2, font=f_sub, fill=(255, 214, 90))
-    d.text((W - 16 - d.textlength("THE 29 NOVEMBER FRONT PAGE",
-                                  font=f_sub), 58),
-           "THE 29 NOVEMBER FRONT PAGE", font=f_sub, fill=WHITE)
+def chip(draw, x, y, text, font, fill, text_fill=(255, 255, 255)):
+    """A small filled label; returns its width."""
+    pad_x, pad_y = 6, 3
+    w = int(draw.textlength(text, font=font)) + 2 * pad_x
+    h = font.size + 2 * pad_y
+    draw.rounded_rectangle([x, y, x + w, y + h], radius=3, fill=fill)
+    draw.text((x + pad_x, y + pad_y), text, font=font, fill=text_fill)
+    return w
 
-    # ---- subhead: the three top stories ----
-    d.text((16, 92),
-           "Spain votes right \u00b7 COP31 collapses with no deal \u00b7 "
-           "140 drones over Ukraine",
-           font=f_subhead, fill=RED)
 
-    # ---- stat strip: the day in numbers ----
-    sy = 110
-    d.rectangle([0, sy, W, sy + 32], fill=(233, 226, 208))
-    cell = W // 6
-    for i, (num, label) in enumerate(STATS):
-        cx = i * cell + 14
-        d.text((cx, sy + 2), num, font=f_stat_n, fill=RED)
-        d.text((cx, sy + 21), label, font=f_stat_l, fill=INK)
+# ---- sections -----------------------------------------------------------
+def draw_header(draw):
+    draw.rectangle([0, 0, PAGE, 82], fill=NAVY)
+    title = serif_bold(40)
+    draw.text((14, 8), "THE WORLD IN ONE DAY", font=title, fill=(255, 255, 255))
+    draw.text((14, 54), "SUNDAY 29 NOVEMBER 2026", font=sans_bold(20),
+              fill=GOLD_LIGHT)
+    right = sans_bold(13)
+    draw.text((1010, 10), "40 STORIES · 12 REGIONS · 22 FIELDS",
+              font=right, fill=(255, 255, 255), anchor="ra")
+    draw.text((1010, 30), "EVERY ONE FROM THIS SUNDAY", font=right,
+              fill=GOLD_LIGHT, anchor="ra")
+    draw.text((1010, 50), "THE 29 NOVEMBER FRONT PAGE", font=right,
+              fill=(255, 255, 255), anchor="ra")
+    draw.rectangle([0, 82, PAGE, 84], fill=GOLD)
+
+
+def draw_subhead(draw):
+    draw.text((MARGIN, 88), "Spain votes right · COP31 collapses with no deal · "
+              "140 drones over Ukraine", font=sans_bold(13), fill=RED)
+
+
+def draw_stats(draw):
+    col_w = CONTENT_W / len(STATS)
+    for i, (value, label) in enumerate(STATS):
+        cx = MARGIN + i * col_w
+        draw.text((cx + 4, 104), value, font=sans_bold(21), fill=RED)
+        draw.text((cx + 4, 129), label, font=sans(9), fill=GREY)
         if i:
-            d.line([i * cell, sy + 4, i * cell, sy + 28], fill=LINE)
+            draw.line([cx, 106, cx, 136], fill=FAINT, width=1)
 
-    # ---- region pills ----
-    py = 142
-    x = 16
-    for label, count, colour in PILLS:
-        text = "%s %d" % (label, count)
-        w = d.textlength(text, font=f_pill) + 14
-        if x + w > W - 12:
-            break
-        d.rounded_rectangle([x, py + 3, x + w, py + 19], radius=8, fill=colour)
-        d.text((x + 7, py + 5), text, font=f_pill, fill=WHITE)
+
+def draw_region_pills(draw):
+    font = sans_bold(10)
+    x = MARGIN
+    y = 141
+    for label, colour in REGIONS:
+        w = int(draw.textlength(label, font=font)) + 14
+        draw.rounded_rectangle([x, y, x + w, y + 17], radius=8, fill=colour)
+        draw.text((x + 7, y + 3), label, font=font, fill=(255, 255, 255))
         x += w + 5
 
-    # ---- UTC timeline strip (measured so it cannot overflow) ----
-    ty = 164
-    d.rectangle([0, ty, W, ty + 26], fill=(233, 226, 208))
-    d.text((16, ty + 7), "SUNDAY IN UTC", font=f_sec, fill=NAVY)
-    x = 140
-    for t, label in TIMELINE:
-        tw = d.textlength(t, font=f_tlb)
-        lw = d.textlength(label, font=f_tl)
-        if x + tw + 6 + lw > W - 12:
+
+def draw_timeline(draw):
+    draw.rectangle([0, 162, PAGE, 180], fill=TAN)
+    # Shrink the type until the whole strip fits with room to spare.
+    for size in (11, 10, 9):
+        label_font = sans_bold(size)
+        time_font = sans_bold(size)
+        text_font = sans(size)
+        parts = [("SUNDAY IN UTC", label_font, NAVY)]
+        for index, (when, what) in enumerate(TIMELINE):
+            parts.append(("  " + when + " ", time_font, NAVY))
+            tail = "  ·" if index < len(TIMELINE) - 1 else ""
+            parts.append((what + tail, text_font, INK))
+        total = sum(draw.textlength(t, font=f) for t, f, _ in parts)
+        if total <= CONTENT_W - 4:
             break
-        d.text((x, ty + 7), t, font=f_tlb, fill=RED)
-        x += tw + 6
-        d.text((x, ty + 7), label, font=f_tl, fill=INK)
-        x += lw + 14
-        if x < W - 20:
-            d.text((x - 8, ty + 7), "\u00b7", font=f_tl, fill=GREY)
+    x = MARGIN
+    for text, font, colour in parts:
+        draw.text((x, 166), text, font=font, fill=colour)
+        x += draw.textlength(text, font=font)
+    draw.rectangle([0, 180, PAGE, 181], fill=TAN_DARK)
 
-    # ---- top row: 3 large panels, art on top ----
-    top_y, top_h = 190, 222
-    tpw = 330
-    tgap = 9
-    for i, p in enumerate(TOP):
-        (num, region, beat, src, label, badge, head, summ, why, time) = p
-        px = 8 + i * (tpw + tgap)
-        d.rectangle([px, top_y, px + tpw, top_y + top_h], fill=WHITE,
-                    outline=NAVY, width=1)
-        art = crop_fill(art_for(num), tpw, 104)
-        img.paste(art, (px, top_y))
-        d.rectangle([px, top_y, px + tpw, top_y + 104], outline=NAVY, width=1)
-        # number badge on the art, top left
-        d.ellipse([px + 6, top_y + 6, px + 28, top_y + 28], fill=RED)
-        s = str(num)
-        d.text((px + 17 - d.textlength(s, font=f_pin) / 2, top_y + 10),
-               s, font=f_pin, fill=WHITE)
-        # stat badge chip, top right on the art
-        bw = d.textlength(badge, font=f_badge) + 12
-        d.rounded_rectangle(
-            [px + tpw - bw - 6, top_y + 6, px + tpw - 6, top_y + 21],
-            radius=7, fill=NAVY)
-        d.text((px + tpw - bw, top_y + 8), badge, font=f_badge, fill=WHITE)
-        tx = px + 8
-        tw = tpw - 16
-        tag = "%d \u00b7 %s \u00b7 %s \u00b7 %s \u00b7 %s" % (
-            num, region, beat, src, label)
-        d.text((tx, top_y + 110), tag, font=f_tag, fill=RED)
-        hl = wrap(d, head, f_top_h, tw)
-        yy = top_y + 124
-        for line in hl[:2]:
-            d.text((tx, yy), line, font=f_top_h, fill=INK)
-            yy += 18
-        sm = wrap(d, summ, f_top_s, tw)
-        for line in sm[:2]:
-            d.text((tx, yy), line, font=f_top_s, fill=(50, 50, 50))
-            yy += 13
-        d.text((tx, top_y + 190), why, font=f_why, fill=TEAL)
-        if num == 1:
-            # stacked seat bar: PP 132 blue, PSOE 116 red, Vox 52 green,
-            # others 50 grey, over 350 seats
-            bx, bw_total = tx, tw
-            by = top_y + 203
-            segments = [(132, BLUE), (116, RED), (52, GREEN), (50, GREY)]
-            xx = bx
-            for seats, col in segments:
-                sw = bw_total * seats / 350.0
-                d.rectangle([xx, by, xx + sw, by + 7], fill=col)
-                xx += sw
-            d.text((tx, top_y + 212),
-                   "PP 132 \u00b7 PSOE 116 \u00b7 VOX 52 \u00b7 OTH 50",
-                   font=f_time, fill=INK)
+
+def draw_panel(draw, page, panel, number, x, y, w, h, big):
+    draw.rectangle([x, y, x + w, y + h], fill=CARD, outline=FAINT, width=1)
+    img_h = 96 if big else 78
+    art = panel_art(ART_DIR, number)
+    focus = 0.58 if number == 1 else 0.5
+    page.paste(cover_crop(art, w - 2, img_h, focus), (x + 1, y + 1))
+    # Number badge, top left of the picture.
+    badge_r = 11 if big else 10
+    bx, by = x + 4 + badge_r, y + 4 + badge_r
+    draw.ellipse([bx - badge_r, by - badge_r, bx + badge_r, by + badge_r],
+                 fill=RED, outline=(255, 255, 255), width=1)
+    badge_font = sans_bold(13 if big else 12)
+    draw.text((bx, by), str(number), font=badge_font, fill=(255, 255, 255),
+              anchor="mm")
+    # Top-right chip: a fact for the three big panels, the status otherwise.
+    chip_font = sans_bold(9 if big else 8)
+    if panel["chip"]:
+        label = panel["chip"]
+        fill = NAVY
+    else:
+        label = panel["status"]
+        fill = RED if panel["status"] == "CLAIM" else NAVY
+    cw = int(draw.textlength(label, font=chip_font)) + 12
+    ch = chip_font.size + 6
+    cx = x + w - cw - 4
+    cy = y + 4
+    draw.rounded_rectangle([cx, cy, cx + cw, cy + ch], radius=3, fill=fill)
+    draw.text((cx + 6, cy + 3), label, font=chip_font, fill=(255, 255, 255))
+    # Bottom chip on the picture, when the panel has one.
+    if panel["chip_below"]:
+        bfont = sans_bold(9 if big else 8)
+        bw = int(draw.textlength(panel["chip_below"], font=bfont)) + 12
+        bh = bfont.size + 6
+        bx2 = x + 5
+        by2 = y + img_h - bh - 4
+        draw.rounded_rectangle([bx2, by2, bx2 + bw, by2 + bh], radius=3,
+                               fill=NAVY)
+        draw.text((bx2 + 6, by2 + 3), panel["chip_below"], font=bfont,
+                  fill=(255, 255, 255))
+    # Text block under the picture.
+    tx = x + 6
+    tw = w - 12
+    ty = y + img_h + 6
+    kicker_size = 10 if big else 8
+    if big:
+        kicker = "%d · %s · %s · %s · %s" % (
+            number, panel["region"], panel["field"], panel["source"],
+            panel["status"])
+    else:
+        kicker = "%d · %s · %s · %s" % (
+            number, panel["region"], panel["field"], panel["source"])
+    kicker = fit_text(draw, kicker, sans_bold(kicker_size), tw)
+    draw.text((tx, ty), kicker, font=sans_bold(kicker_size), fill=RED)
+    ty += kicker_size + 4
+    head_size = 15 if big else 12
+    head_lines = wrap_text(draw, panel["headline"], sans_bold(head_size), tw,
+                           limit=2 if big else 3)
+    for line in head_lines:
+        draw.text((tx, ty), line, font=sans_bold(head_size), fill=INK)
+        ty += head_size + 2
+    ty += 1
+    body_size = 11 if big else 10
+    body_lines = wrap_text(draw, panel["body"], sans(body_size), tw,
+                           limit=3 if big else 3)
+    for line in body_lines:
+        draw.text((tx, ty), line, font=sans(body_size), fill=(52, 52, 48))
+        ty += body_size + 3
+    if panel["why"]:
+        why_size = 10 if big else 9
+        why_font = sans(why_size)
+        lead = "WHY IT MATTERS  "
+        lead_font = sans_bold(why_size)
+        lead_w = draw.textlength(lead, font=lead_font)
+        why_lines = wrap_text(draw, panel["why"], why_font, tw - lead_w,
+                              limit=2)
+        if why_lines:
+            draw.text((tx, ty), lead, font=lead_font, fill=RED_DARK)
+            draw.text((tx + lead_w, ty), why_lines[0], font=why_font,
+                      fill=(52, 52, 48))
+            ty += why_size + 2
+            for line in why_lines[1:]:
+                draw.text((tx, ty), line, font=why_font, fill=(52, 52, 48))
+                ty += why_size + 2
+    if panel["note"]:
+        draw.text((tx, ty), panel["note"], font=sans_italic(9), fill=GREY)
+        ty += 12
+    if panel["seats"]:
+        total = sum(seats for _name, seats, _colour in panel["seats"])
+        bar_y = ty + 2
+        bar_h = 8
+        bx = tx
+        for _name, seats, colour in panel["seats"]:
+            seg_w = tw * seats / total
+            draw.rectangle([bx, bar_y, bx + seg_w, bar_y + bar_h], fill=colour)
+            bx += seg_w
+        label = "  ·  ".join("%s %d" % (name, seats)
+                             for name, seats, _c in panel["seats"])
+        draw.text((tx, bar_y + bar_h + 1), label, font=sans_bold(9),
+                  fill=(52, 52, 48))
+
+
+def draw_panels(draw, page):
+    gap = 6
+    # Top row: three large panels.
+    row_y, row_h = 184, 226
+    big_w = (CONTENT_W - 2 * gap) // 3
+    for i in range(3):
+        x = MARGIN + i * (big_w + gap)
+        draw_panel(draw, page, PANELS[i], i + 1, x, row_y, big_w, row_h,
+                   big=True)
+    # Two rows of five smaller panels.
+    small_w = (CONTENT_W - 4 * gap) // 5
+    for row, row_y, row_h in ((0, 416, 188), (1, 610, 184)):
+        for i in range(5):
+            number = 4 + row * 5 + i
+            x = MARGIN + i * (small_w + gap)
+            draw_panel(draw, page, PANELS[number - 1], number, x, row_y,
+                       small_w, row_h, big=False)
+
+
+def draw_map(draw):
+    x0, y0, x1, y1 = MARGIN, 800, 308, 946
+    draw.rectangle([x0, y0, x1, y1], fill=CARD, outline=FAINT, width=1)
+    draw.text((x0 + 6, y0 + 5), "WHERE IT HAPPENED — pins = pictures 1–13",
+              font=sans_bold(11), fill=NAVY)
+    mx0, my0, mx1, my1 = x0 + 6, y0 + 24, x1 - 6, y1 - 6
+
+    def project(lon, lat):
+        px = mx0 + (lon + 180.0) / 360.0 * (mx1 - mx0)
+        py = my0 + (78.0 - lat) / 136.0 * (my1 - my0)
+        return px, py
+
+    for polygon in CONTINENTS:
+        draw.polygon([project(lon, lat) for lon, lat in polygon],
+                     fill=MAP_GREEN, outline=MAP_LINE)
+    pin_font = sans_bold(8)
+    for number, lon, lat, dx, dy in PINS:
+        px, py = project(lon, lat)
+        px += dx
+        py += dy
+        r = 5
+        draw.ellipse([px - r, py - r, px + r, py + r], fill=RED,
+                     outline=(255, 255, 255), width=1)
+        draw.text((px, py), str(number), font=pin_font,
+                  fill=(255, 255, 255), anchor="mm")
+
+
+def draw_also(draw):
+    x0, y0 = 316, 800
+    draw.text((x0, y0 + 5), "ALSO ON SUNDAY 29 NOVEMBER — 27 MORE DATED STORIES",
+              font=sans_bold(11), fill=NAVY)
+    draw.line([x0, y0 + 22, PAGE - MARGIN, y0 + 22], fill=FAINT, width=1)
+    col_w = 344
+    font = sans(8)
+    num_font = sans_bold(8)
+    left = ALSO[:14]
+    right = ALSO[14:]
+    for col, items in ((0, left), (1, right)):
+        cx = x0 + col * (col_w + 8)
+        cy = y0 + 28
+        for i, item in enumerate(items):
+            number = 14 + col * 14 + i
+            num_text = "%d. " % number
+            draw.text((cx, cy), num_text, font=num_font, fill=RED)
+            text_x = cx + draw.textlength(num_text, font=num_font)
+            fitted = fit_text(draw, item, font, cx + col_w - text_x)
+            draw.text((text_x, cy), fitted, font=font, fill=(52, 52, 48))
+            cy += 9
+
+
+def draw_date_check(draw):
+    x0, y0, x1, y1 = MARGIN, 949, PAGE - MARGIN, 986
+    draw.rectangle([x0, y0, x1, y1], fill=TAN, outline=NAVY, width=1)
+    draw.text((x0 + 6, y0 + 4),
+              "DATE CHECK — big stories LEFT OUT because they broke on other days:",
+              font=sans_bold(10), fill=NAVY)
+    line = "  ·  ".join(DATE_CHECK_ITEMS)
+    font = sans(9)
+    # Wrap on item boundaries so no item is split across lines.
+    lines = []
+    current = ""
+    for item in DATE_CHECK_ITEMS:
+        trial = item if not current else current + "  ·  " + item
+        if draw.textlength(trial, font=font) <= x1 - x0 - 12:
+            current = trial
         else:
-            d.text((tx, top_y + 206), time, font=f_time, fill=GREY)
-
-    # ---- grid: 2 rows x 5 panels, art on top ----
-    gy = 418
-    gpw, gph, ggap = 195, 156, 8
-    for i, p in enumerate(GRID):
-        (num, region, beat, src, label, badge, head, summ) = p
-        col = i % 5
-        row = i // 5
-        px = 8 + col * (gpw + ggap)
-        py = gy + row * (gph + 2)
-        d.rectangle([px, py, px + gpw, py + gph], fill=WHITE,
-                    outline=LINE, width=1)
-        art = crop_fill(art_for(num), gpw, 68)
-        img.paste(art, (px, py))
-        d.rectangle([px, py, px + gpw, py + 68], outline=NAVY, width=1)
-        # number badge, top left on the art
-        d.ellipse([px + 4, py + 4, px + 22, py + 22], fill=RED)
-        s = str(num)
-        d.text((px + 13 - d.textlength(s, font=f_pin) / 2, py + 7),
-               s, font=f_pin, fill=WHITE)
-        # CONFIRMED / CLAIM chip, top right on the art
-        ccol = NAVY if label == "CONFIRMED" else RED
-        cw = d.textlength(label, font=f_badge) + 10
-        d.rounded_rectangle(
-            [px + gpw - cw - 4, py + 4, px + gpw - 4, py + 17],
-            radius=6, fill=ccol)
-        d.text((px + gpw - cw + 1, py + 5), label, font=f_badge, fill=WHITE)
-        # stat badge, bottom right on the art
-        bw = d.textlength(badge, font=f_badge) + 10
-        d.rounded_rectangle(
-            [px + gpw - bw - 4, py + 68 - 17, px + gpw - 4, py + 68 - 4],
-            radius=6, fill=(255, 255, 255))
-        d.text((px + gpw - bw + 1, py + 68 - 16), badge,
-               font=f_badge, fill=RED)
-        tx = px + 6
-        tw = gpw - 12
-        tag = "%d \u00b7 %s \u00b7 %s \u00b7 %s" % (num, region, beat, src)
-        d.text((tx, py + 72), tag, font=f_tag, fill=RED)
-        hl = wrap(d, head, f_head, tw)
-        yy = py + 85
-        for line in hl[:2]:
-            d.text((tx, yy), line, font=f_head, fill=INK)
-            yy += 15
-        sm = wrap(d, summ, f_sum, tw)
-        for line in sm[:3]:
-            d.text((tx, yy), line, font=f_sum, fill=(50, 50, 50))
-            yy += 12
-
-    # ---- bottom band: map (left) + ALSO list (right) ----
-    by = 738
-    bh = 168
-    # map
-    d.rectangle([8, by, 330, by + bh], fill=(222, 232, 238),
-                outline=NAVY, width=1)
-    d.text((16, by + 4), "WHERE IT HAPPENED \u2014 pins = pictures 1\u201313",
-           font=f_sec, fill=NAVY)
-    mx0, my0, mw = 8, by + 22, 322
-    mhh = bh - 24
-    for lon in range(-150, 181, 30):
-        gx, _ = lonlat_to_xy(lon, 0, mx0, my0, mw, mhh)
-        d.line([gx, my0, gx, my0 + mhh], fill=(200, 212, 220), width=1)
-    for cont in CONTINENTS:
-        pts = [lonlat_to_xy(lon, lat, mx0, my0, mw, mhh)
-               for lon, lat in cont]
-        d.polygon(pts, fill=(120, 150, 130), outline=(70, 100, 80))
-    f_pin2 = font(SANS_B, 8)
-    for num, lon, lat, dx, dy in PINS:
-        x, y = lonlat_to_xy(lon, lat, mx0, my0, mw, mhh)
-        cx, cy = x + dx, y + dy
-        if dx or dy:
-            d.line([x, y, cx, cy], fill=RED, width=1)
-            d.ellipse([x - 2, y - 2, x + 2, y + 2], fill=RED)
-        d.ellipse([cx - 6, cy - 6, cx + 6, cy + 6], fill=RED,
-                  outline=WHITE, width=1)
-        s = str(num)
-        d.text((cx - d.textlength(s, font=f_pin2) / 2, cy - 5),
-               s, font=f_pin2, fill=WHITE)
-    # ALSO list, 2 columns x 14 rows
-    ax0 = 338
-    d.text((ax0, by + 4), "ALSO ON SUNDAY 29 NOVEMBER \u2014 27 MORE DATED STORIES",
-           font=f_sec, fill=NAVY)
-    d.line([ax0, by + 20, W - 8, by + 20], fill=NAVY, width=1)
-    col_w = (W - 8 - ax0) // 2
-    for j, (num, text) in enumerate(ALSO):
-        col = j // 14
-        row = j % 14
-        ax = ax0 + col * col_w
-        ayy = by + 26 + row * 10
-        d.text((ax, ayy), "%d." % num, font=f_also_b, fill=RED)
-        shown = text
-        while (d.textlength(shown, font=f_also) > col_w - 24
-               and len(shown) > 10):
-            shown = shown[:-4] + "\u2026" if not shown.endswith("\u2026") \
-                else shown[:-5] + "\u2026"
-        d.text((ax + 22, ayy), shown, font=f_also, fill=INK)
-
-    # ---- DATE CHECK ----
-    cy = 910
-    d.rectangle([8, cy, W - 8, cy + 42], fill=(233, 226, 208),
-                outline=NAVY, width=1)
-    d.text((16, cy + 3),
-           "DATE CHECK \u2014 big stories LEFT OUT because they broke on other days:",
-           font=f_sec, fill=NAVY)
-    d.text((16, cy + 17),
-           "Taiwan elections \u2014 Sat 28 Nov  \u00b7  Victoria election \u2014 Sat 28 Nov  "
-           "\u00b7  LA M5.0 quake \u2014 Sat 28 Nov  \u00b7  Kamchatka quake \u2014 Sat 28 Nov  "
-           "\u00b7  Black Friday sales \u2014 Fri 27 Nov",
-           font=f_check, fill=INK)
-    d.text((16, cy + 30),
-           "Macy's parade do-over \u2014 Sat 28 Nov  \u00b7  Libertadores final \u2014 Sat 28 Nov  "
-           "\u00b7  MSF Gaza deaths \u2014 Fri 27 Nov  \u00b7  Niger Sanam attack \u2014 Thu 26 Nov  "
-           "\u00b7  Duterte trial opens Mon 30 Nov",
-           font=f_check, fill=INK)
-
-    # ---- legend ----
-    ly = 958
-    d.text((16, ly),
-           "HOW SURE:  CONFIRMED \u2014 2+ outlets  \u00b7  OFFICIAL \u2014 an authority's own word  "
-           "\u00b7  REPORTED \u2014 one credible outlet  \u00b7  CLAIM \u2014 one side's account, attributed",
-           font=f_check, fill=GREY)
-
-    # ---- footer ----
-    fy = H - 26
-    d.rectangle([0, fy, W, H], fill=NAVY)
-    foot = ("SUNDAY 29 NOVEMBER 2026  \u00b7  All 40 stories happened or were "
-            "first reported on 29 Nov 2026  \u00b7  Sources: Reuters, AP, AFP, "
-            "BBC, Al Jazeera, Guardian, Xinhua, El Pa\u00eds, NASA, USGS, APS, F1")
-    d.text((16, fy + 7), foot, font=f_foot, fill=WHITE)
-
-    out = os.path.join(HERE, "entry.png")
-    img.save(out, "PNG", optimize=True)
-    size = os.path.getsize(out)
-    if size > 1048576:
-        img.save(out, "JPEG", quality=88, optimize=True)
-        size = os.path.getsize(out)
-    if size > 1048576:
-        img.save(out, "JPEG", quality=80, optimize=True)
-        size = os.path.getsize(out)
-    print("wrote %s %d bytes %s" % (out, size, img.size))
+            lines.append(current)
+            current = item
+    if current:
+        lines.append(current)
+    ty = y0 + 18
+    for text in lines:
+        draw.text((x0 + 6, ty), text, font=font, fill=INK)
+        ty += 10
 
 
-if __name__ == "__main__":
-    main()
+def draw_how_sure(draw):
+    draw.text((MARGIN, 989),
+              "HOW SURE:  CONFIRMED — 2+ outlets   ·   OFFICIAL — an authority's "
+              "own word   ·   REPORTED — one credible outlet   ·   CLAIM — one "
+              "side's account, attributed",
+              font=sans_bold(9), fill=NAVY)
+
+
+def draw_footer(draw):
+    draw.rectangle([0, 1000, PAGE, PAGE], fill=NAVY)
+    draw.text((PAGE // 2, 1009), FOOTER_TEXT, font=sans(10),
+              fill=(255, 255, 255), anchor="ma")
+
+
+# ---- build ----------------------------------------------------------------
+ART_DIR = Path(__file__).resolve().parent / "art"
+
+
+def build_page():
+    page = Image.new("RGB", (PAGE, PAGE), PAPER)
+    draw = ImageDraw.Draw(page)
+    draw_header(draw)
+    draw_subhead(draw)
+    draw_stats(draw)
+    draw_region_pills(draw)
+    draw_timeline(draw)
+    draw_panels(draw, page)
+    draw_map(draw)
+    draw_also(draw)
+    draw_date_check(draw)
+    draw_how_sure(draw)
+    draw_footer(draw)
+    return page
+
+
+def render(output_path):
+    """Render the front page and write it as a PNG."""
+    page = build_page()
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    page.save(output_path, format="PNG", optimize=True)
+    return output_path
