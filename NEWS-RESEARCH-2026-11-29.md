@@ -120,6 +120,31 @@ for Spain are the near-final count (99.8%+ tallied): PP 132, PSOE 116, Vox 52.
     ceasefire (Anadolu Agency).
 40. Trump and Israel's Sa'ar welcome Spain's rightward turn (AP).
 
+## V2 (built 30 Nov 2026, midday WAT) — 48 stories, 13 regions, 30 fields
+
+V1 scored 981,114, rank 340 of 14,069 (12 wins / 0 losses, provisional).
+Leaders: kevin 991,930 (46 stories, 13 regions), hwang-steven 991,807,
+irfan-hilmi 991,187; paid bar #50 987,516. V2 closes the breadth gap:
+48 stories (13 panels + 35 ALSO), 13 regions (Central Asia added),
+30 fields, 13 drawn scenes. New panels, all verified 29 Nov:
+Iran tanker-mines claim (IRGC via IRNA/Al Jazeera; US says lanes
+clear — CLAIM), Zelensky front-line ceasefire offer (Al Jazeera),
+Sudan drone strikes kill 14 (AFP/Radio Dabanga — REPORTED), Swiss
+referendum 54.3% yes (Reuters), Shenzhou-23 lands 21:21 UTC with
+Pakistan's first astronaut (Xinhua/CMSA). New ALSO: OPEC+ no 2027
+quotas (Reuters), Crete surge 1,000+ rescued in a day (Reuters),
+Bondi hero Cross of Valour (Reuters), Kazakhstan snap council polls
+58.55% (CEC/Qazinform). Moved from panels to ALSO: Ebola, rial,
+Netanyahu–Eisenkot, Albania, US sea-drone strike. Dropped from ALSO:
+WLFI crypto slide (weak, single source). Crete "2,027 in one day"
+NOT used — that figure is a 30 Nov total, not 29 Nov. Bondi award
+announced 28 Nov by the Governor-General but carried by Reuters wire
+29 Nov; kept as an ALSO line only. make_image.py + main.py rewritten
+fresh in the v2 session; main.py stays a stdlib-only copier.
+entry.png 676,241 bytes, sha256
+86392312b2e96b96460c2118eb1556393056ff7692b8bbbe338045c92fdbfaf5.
+Clean-run verified byte-identical twice (cwd=/, python3 -P -s).
+
 ## COUNTS
 - 40 stories: 13 panels + 27 ALSO
 - 12 regions: N America 7, M East 11, S Europe 5, Lat Am 5, E Europe 2,

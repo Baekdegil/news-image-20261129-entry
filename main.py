@@ -1,58 +1,67 @@
 #!/usr/bin/env python3
-"""Entry program for the 29 November 2026 front page.
+"""Run the 29 November 2026 front-page entry (v2).
 
-Copies the finished poster beside this file to the output directory:
-``/output/entry.png`` in the grader, or whatever ``MAKEFUN_OUTPUT_DIR``
-names on a manual run:
+The poster is already drawn: make_image.py built entry.png at build
+time from the scene art in art/. This program only moves those bytes
+to the output folder, so it needs nothing but the standard library
+and always writes the same file.
 
     mkdir -p out && MAKEFUN_OUTPUT_DIR=out python3 main.py
 
-The poster itself is drawn at build time by make_image.py from the
-saved scene art in art/; this program only copies bytes, so it needs
-nothing but the standard library and writes the same bytes on every run.
-The picture is a PNG of at most 1 MiB and 1024 by 1024 pixels.
+Without MAKEFUN_OUTPUT_DIR it writes to /output, which is where the
+grader looks. Before finishing it checks the copy against the
+competition's limits (PNG, at most 1024x1024, at most 1 MiB) and
+fails loudly if any of them is broken.
 """
 
 import os
 import shutil
 import sys
+from pathlib import Path
+
+MAX_BYTES = 1_048_576
+MAX_SIDE = 1024
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
-def main():
-    here = os.path.dirname(os.path.abspath(__file__))
-    src = os.path.join(here, "entry.png")
-    outdir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
-    os.makedirs(outdir, exist_ok=True)
-    dst = os.path.join(outdir, "entry.png")
-    shutil.copyfile(src, dst)
-    problems = gate_problems(dst)
-    if problems:
-        for line in problems:
-            print(line, file=sys.stderr)
-        sys.exit(1)
-    print("copied entry.png (%d bytes) to %s"
-          % (os.path.getsize(dst), dst))
+def fail(message):
+    print("entry failed: " + message, file=sys.stderr)
+    sys.exit(1)
 
 
-def gate_problems(path):
-    """Each gate limit the picture at path is past, or [] when it is fine."""
-    found = []
-    size = os.path.getsize(path)
-    if size > 1048576:
-        found.append("picture cap: entry.png is %d bytes (max 1048576)"
-                     % size)
-    with open(path, "rb") as fh:
-        head = fh.read(33)
-    if head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
-        found.append("picture: entry.png is not a PNG")
-    else:
-        w = int.from_bytes(head[16:20], "big")
-        h = int.from_bytes(head[20:24], "big")
-        if w > 1024 or h > 1024:
-            found.append("picture cap: entry.png is %dx%d pixels "
-                         "(max 1024x1024)" % (w, h))
-    return found
+def check_png(path):
+    """Read the PNG header and return (width, height), or fail."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(33)
+    except OSError as exc:
+        fail("cannot read %s (%s)" % (path, exc))
+    if len(head) < 33 or head[:8] != PNG_MAGIC or head[12:16] != b"IHDR":
+        fail("%s is not a PNG file" % path)
+    width = int.from_bytes(head[16:20], "big")
+    height = int.from_bytes(head[20:24], "big")
+    return width, height
+
+
+def copy_poster():
+    here = Path(__file__).resolve().parent
+    source = here / "entry.png"
+    if not source.is_file():
+        fail("entry.png is missing beside main.py")
+    target_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output"))
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = target_dir / "entry.png"
+    shutil.copyfile(source, target)
+    size = target.stat().st_size
+    if size > MAX_BYTES:
+        fail("entry.png is %d bytes, over the %d-byte cap" % (size, MAX_BYTES))
+    width, height = check_png(target)
+    if width > MAX_SIDE or height > MAX_SIDE:
+        fail("entry.png is %dx%d, over the %d-pixel cap"
+             % (width, height, MAX_SIDE))
+    print("entry.png copied: %d bytes, %dx%d -> %s"
+          % (size, width, height, target))
 
 
 if __name__ == "__main__":
-    main()
+    copy_poster()
